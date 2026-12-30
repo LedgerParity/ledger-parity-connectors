@@ -2,9 +2,11 @@ package database
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/LedgerParity/ledger-parity-connectors/pkg/connector"
+	"github.com/LedgerParity/ledger-parity-core/pkg/types"
 )
 
 func TestDatabaseAdapter_MapRowToPayment(t *testing.T) {
@@ -14,6 +16,10 @@ func TestDatabaseAdapter_MapRowToPayment(t *testing.T) {
 		return []RowData{
 			{
 				"id":                "DB-TX-1001",
+				"network":           "test",
+				"operation_type":    "payment",
+				"asset_type":        "credit_alphanum4",
+				"asset_issuer":      "GISSUER",
 				"sender_address":    "GBSENDERXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
 				"recipient_address": "GBRECIPIENTXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
 				"amount":            "750.25",
@@ -24,6 +30,10 @@ func TestDatabaseAdapter_MapRowToPayment(t *testing.T) {
 			},
 			{
 				"id":                "DB-TX-1002",
+				"network":           "test",
+				"operation_type":    "payment",
+				"asset_type":        "native",
+				"asset_issuer":      "",
 				"sender_address":    "GBSENDERXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
 				"recipient_address": "GBRECIPIENT2XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
 				"amount":            "100.00",
@@ -81,5 +91,38 @@ func TestRejectLossyDatabaseValues(t *testing.T) {
 	p, err := c.MapRowToPayment(RowData{"id": "1", "amount": "922337203685.4775807", "created_at": "2026-09-01T12:00:00Z"})
 	if err != nil || p.Amount != "922337203685.4775807" {
 		t.Fatal(p, err)
+	}
+}
+
+func TestFetchValidatesAndFilters(t *testing.T) {
+	row := func(id, status string) RowData {
+		return RowData{"id": id, "network": "test", "operation_type": "payment", "asset_type": "native", "currency": "XLM",
+			"sender_address": []byte("GA"), "recipient_address": "GB", "amount": "1", "created_at": "2026-09-01T12:00:00Z", "status": status}
+	}
+	fetch := func(ctx context.Context, filter connector.Filter, rows ...RowData) ([]types.InternalPayment, error) {
+		return NewDatabaseConnector("t", "t", DefaultColumnMapping(), func(context.Context, connector.Filter) ([]RowData, error) {
+			return rows, nil
+		}).FetchInternalPayments(ctx, filter)
+	}
+	ctx := context.Background()
+
+	got, err := fetch(ctx, connector.Filter{Status: "OK", Limit: 1}, row("1", "ok"), row("2", "failed"))
+	if err != nil || len(got) != 1 || got[0].ID != "1" || got[0].Sender != "GA" {
+		t.Fatal(got, err)
+	}
+	if _, err := fetch(ctx, connector.Filter{Limit: 1}, row("1", "ok"), row("2", "ok")); err == nil {
+		t.Fatal("limit truncated silently")
+	}
+	for _, column := range []string{"network", "operation_type", "sender_address", "recipient_address", "status", "currency"} {
+		bad := row("1", "ok")
+		delete(bad, column)
+		if _, err := fetch(ctx, connector.Filter{}, bad); err == nil {
+			t.Fatalf("accepted row without %s", column)
+		}
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := fetch(cancelled, connector.Filter{}, row("1", "ok")); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }
