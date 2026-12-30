@@ -77,32 +77,12 @@ func (f *FileConnector) parseJSON(r io.Reader, filter connector.Filter) ([]types
 	return f.validateFilter(records, filter)
 }
 func (f *FileConnector) validateFilter(records []types.InternalPayment, filter connector.Filter) ([]types.InternalPayment, error) {
-	if filter.Limit < 0 || (!filter.TimeEnd.IsZero() && filter.TimeEnd.Before(filter.TimeStart)) {
-		return nil, fmt.Errorf("invalid filter")
+	for i := range records {
+		if records[i].SourceApp == "" {
+			records[i].SourceApp = f.TargetName
+		}
 	}
-	rows := []types.InternalPayment{}
-	for i, p := range records {
-		if p.SourceApp == "" {
-			p.SourceApp = f.TargetName
-		}
-		if err := types.ValidateInternal(p); err != nil {
-			return nil, fmt.Errorf("record %d: %w", i+1, err)
-		}
-		if !p.InWindow(filter.TimeStart, filter.TimeEnd) {
-			if !p.SettlementStart.IsZero() && (filter.TimeStart.IsZero() || !p.SettlementEnd.Before(filter.TimeStart)) && (filter.TimeEnd.IsZero() || !p.SettlementStart.After(filter.TimeEnd)) {
-				return nil, fmt.Errorf("record %d: settlement interval crosses filter boundary", i+1)
-			}
-			continue
-		}
-		if filter.Status != "" && !strings.EqualFold(p.Status, filter.Status) {
-			continue
-		}
-		rows = append(rows, p)
-	}
-	if filter.Limit > 0 && len(rows) > filter.Limit {
-		return nil, fmt.Errorf("filter limit would truncate export; use a narrower window or no limit")
-	}
-	return rows, nil
+	return filter.Apply(records)
 }
 func (f *FileConnector) parseCSV(r io.Reader, filter connector.Filter) ([]types.InternalPayment, error) {
 	reader := csv.NewReader(r)
