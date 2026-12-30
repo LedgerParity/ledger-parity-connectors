@@ -79,6 +79,9 @@ func (d *DatabaseConnector) FetchInternalPayments(ctx context.Context, filter co
 		return nil, fmt.Errorf("database connector %s has no query fetcher configured", d.name)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	rows, err := d.fetchQuery(ctx, filter)
 	if err != nil {
 		return nil, fmt.Errorf("failed executing query for connector %s: %w", d.name, err)
@@ -90,18 +93,13 @@ func (d *DatabaseConnector) FetchInternalPayments(ctx context.Context, filter co
 		if err != nil {
 			return nil, fmt.Errorf("error mapping row %d in connector %s: %w", i, d.name, err)
 		}
-
-		if !filter.TimeStart.IsZero() && payment.Timestamp.Before(filter.TimeStart) {
-			continue
-		}
-		if !filter.TimeEnd.IsZero() && payment.Timestamp.After(filter.TimeEnd) {
-			continue
-		}
-
 		payments = append(payments, payment)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
-	return payments, nil
+	return filter.Apply(payments)
 }
 
 // MapRowToPayment converts a single database query row into an InternalPayment.
@@ -116,9 +114,6 @@ func (d *DatabaseConnector) MapRowToPayment(row RowData) (types.InternalPayment,
 	statusVal := getStringVal(row, d.mapping.StatusColumn)
 	txHashVal := getStringVal(row, d.mapping.TxHashColumn)
 	currVal := getStringVal(row, d.mapping.CurrencyColumn)
-	if currVal == "" {
-		currVal = "XLM"
-	}
 
 	amountVal, err := formatAmountVal(row[d.mapping.AmountColumn])
 	if err != nil {
@@ -152,6 +147,9 @@ func getStringVal(row RowData, key string) string {
 		return ""
 	}
 	if v, exists := row[key]; exists && v != nil {
+		if b, ok := v.([]byte); ok { // SQL drivers return text as bytes
+			return string(b)
+		}
 		return fmt.Sprintf("%v", v)
 	}
 	return ""
